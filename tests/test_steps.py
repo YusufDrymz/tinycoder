@@ -32,16 +32,38 @@ class FakeClient:
     def __init__(self, *responses):
         self.responses = list(responses)
         self.requests = []
-        self.beta = NS(messages=NS(create=self.create))
+        self.beta = NS(messages=NS(create=self.create, stream=self.stream))
 
     def create(self, **kwargs):
         # Copy the list: the agent keeps appending to it after this call.
         self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
         return self.responses.pop(0)
 
+    def stream(self, **kwargs):
+        return FakeStream(self.create(**kwargs))
 
-def reply(*blocks, stop="end_turn"):
-    return NS(content=list(blocks), stop_reason=stop)
+
+class FakeStream:
+    def __init__(self, response):
+        self.response = response
+        self.text_stream = [b.text for b in response.content if b.type == "text"]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get_final_message(self):
+        return self.response
+
+
+def usage(input=0, output=0, read=0, write=0):
+    return NS(input_tokens=input, output_tokens=output, cache_read_input_tokens=read, cache_creation_input_tokens=write)
+
+
+def reply(*blocks, stop="end_turn", use=None):
+    return NS(content=list(blocks), stop_reason=stop, usage=use or usage(10, 5))
 
 
 def tool_results(message):
@@ -162,3 +184,50 @@ def test_04_always_and_free_reads():
     assert approver.check("bash", {"command": "pwd"}) is None
     assert approver.check("read_file", {"path": "x"}) is None
     assert len(asked) == 1  # asked once, then trusted; reads never ask
+
+
+def test_05_streams_text_live():
+    agent = load("05_streaming")
+    client = FakeClient(reply(text("Hello "), text("world")))
+    chunks = []
+    out = agent.run_turn(
+        client, [{"role": "user", "content": "x"}], agent.Approver(), on_tool=lambda _: None, on_text=chunks.append
+    )
+    assert out == "Hello world"
+    assert chunks[:2] == ["Hello ", "world"]
+
+
+def test_06_loads_project_memory(tmp_path):
+    agent = load("06_project_memory")
+    assert "Project notes" not in agent.build_system_prompt(str(tmp_path))
+    (tmp_path / "AGENTS.md").write_text("Run tests with make test.")
+    prompt = agent.build_system_prompt(str(tmp_path))
+    assert "Run tests with make test." in prompt and str(tmp_path) in prompt
+
+
+def test_06_sends_system_prompt():
+    agent = load("06_project_memory")
+    client = FakeClient(reply(text("ok")))
+    agent.run_turn(
+        client, [{"role": "user", "content": "x"}], agent.Approver(), "SYS",
+        on_tool=lambda _: None, on_text=lambda _: None,
+    )
+    assert client.requests[0]["system"] == "SYS"
+
+
+def test_07_tracks_cost_and_enables_cache():
+    agent = load("07_caching_and_cost")
+    client = FakeClient(
+        reply(tool_use("t1", "list_files", {"path": "."}), stop="tool_use", use=usage(1000, 100, 0, 9000)),
+        reply(text("done"), use=usage(200, 50, 10000, 0)),
+    )
+    costs = agent.CostTracker()
+    agent.run_turn(
+        client, [{"role": "user", "content": "x"}], agent.Approver(), "SYS", costs,
+        on_tool=lambda _: None, on_text=lambda _: None,
+    )
+    assert client.requests[0]["cache_control"] == {"type": "ephemeral"}
+    assert costs.tokens == {"input": 1200, "output": 150, "cache_read": 10000, "cache_write": 9000}
+    # 1200*4 + 150*20 + 10000*0.2 + 9000*5 = 54800 per million
+    assert abs(costs.dollars() - 0.0548) < 1e-9
+    assert "from cache" in costs.summary()

@@ -16,9 +16,9 @@ tinycoder builds a working coding agent in plain Python, in numbered steps. Each
 | [02 first tool](steps/02_first_tool/agent.py) | The agent loop + `read_file` | An agent is a chat loop that runs tools until the model stops asking |
 | [03 file tools](steps/03_file_tools/agent.py) | `list_files`, `write_file`, `edit_file` | Precise edits: replace a snippet that must match exactly once |
 | [04 bash and approval](steps/04_bash_and_approval/agent.py) | `bash` + human approval | Reads are free, changes need a yes |
-| 05 streaming | Live output | *coming soon* |
-| 06 project memory | System prompt + `AGENTS.md` | *coming soon* |
-| 07 caching and cost | Prompt caching, token and cost tracking | *coming soon* |
+| [05 streaming](steps/05_streaming/agent.py) | Live output | Print as the model writes; the SDK still assembles the full message |
+| [06 project memory](steps/06_project_memory/agent.py) | System prompt + `AGENTS.md` | Tell the model where it is and how this repo works |
+| [07 caching and cost](steps/07_caching_and_cost/agent.py) | Prompt caching, token and cost tracking | Never edit old messages: an unchanged prefix is read from cache |
 | 08 long sessions | Context compaction | *coming soon* |
 | 09 planning | A todo tool the agent keeps updated | *coming soon* |
 | 10 sub-agents | Delegating to a fresh context | *coming soon* |
@@ -79,7 +79,10 @@ tinycoder, düz Python ile çalışan bir coding agent'ı numaralı adımlarla i
 | 02 first tool | Agent döngüsü + `read_file` | Agent, model istemeyi bırakana kadar tool çalıştıran bir sohbet döngüsüdür |
 | 03 file tools | `list_files`, `write_file`, `edit_file` | Hassas düzenleme: değiştirilecek parça dosyada tam bir kez geçmelidir |
 | 04 bash and approval | `bash` + kullanıcı onayı | Okumak serbest, değiştirmek onay ister |
-| 05–12 | Streaming, proje hafızası, cache ve maliyet, context sıkıştırma, planlama, sub-agent'lar, sandbox, eval'lar | *yakında* |
+| 05 streaming | Canlı çıktı | Model yazarken ekrana bas; tam mesajı SDK yine birleştirir |
+| 06 project memory | Sistem prompt'u + `AGENTS.md` | Modele nerede olduğunu ve bu reponun nasıl çalıştığını söyle |
+| 07 caching and cost | Prompt cache, token ve maliyet takibi | Eski mesajları asla değiştirme: değişmeyen baş kısım cache'ten okunur |
+| 08–12 | Context sıkıştırma, planlama, sub-agent'lar, sandbox, eval'lar | *yakında* |
 
 ### Çalıştırma
 
