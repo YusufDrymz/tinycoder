@@ -231,3 +231,105 @@ def test_07_tracks_cost_and_enables_cache():
     # 1200*4 + 150*20 + 10000*0.2 + 9000*5 = 54800 per million
     assert abs(costs.dollars() - 0.0548) < 1e-9
     assert "from cache" in costs.summary()
+
+
+def quiet_turn(agent, client, messages, costs, **kw):
+    return agent.run_turn(
+        client, messages, agent.Approver(ask=lambda _: "a"), "SYS", costs,
+        on_tool=lambda _: None, on_text=lambda _: None, **kw,
+    )
+
+
+def test_08_compact_starts_fresh_conversation():
+    agent = load("08_compaction")
+    client = FakeClient(reply(text("Goal: fix parser. Done: edited parse.py.")))
+    costs = agent.CostTracker()
+    old = [{"role": "user", "content": "fix the parser"}, {"role": "assistant", "content": [text("done")]}]
+    fresh = agent.compact(client, old, "SYS", costs)
+    assert client.requests[0]["messages"][-1]["content"] == agent.SUMMARY_REQUEST
+    assert "Goal: fix parser" in fresh[0]["content"] and fresh[1]["role"] == "assistant"
+    assert len(old) == 2  # the old conversation is not edited in place
+
+
+def test_08_tracks_last_prompt_size():
+    agent = load("08_compaction")
+    costs = agent.CostTracker()
+    costs.add(usage(input=100, read=150_000, write=50))
+    assert costs.last_prompt_tokens == 150_150 >= agent.COMPACT_AT_TOKENS
+
+
+def test_09_todo_list():
+    agent = load("09_planning")
+    todos = agent.TodoList(show=lambda _: None)
+    out = todos.update([{"text": "read code", "status": "done"}, {"text": "fix bug", "status": "in_progress"}])
+    assert out == "[x] read code\n[~] fix bug"
+    with pytest.raises(ValueError):
+        todos.update([{"text": "x", "status": "maybe"}])
+
+
+def test_10_delegate_runs_readonly_subagent(tmp_path, monkeypatch):
+    agent = load("10_subagents")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "retry.py").write_text("def retry(): pass")
+    client = FakeClient(
+        reply(tool_use("t1", "delegate", {"task": "find the retry logic"}), stop="tool_use"),  # main agent
+        reply(tool_use("s1", "read_file", {"path": "retry.py"}), stop="tool_use"),  # sub-agent
+        reply(text("retry() is in retry.py")),  # sub-agent report
+        reply(text("It is in retry.py")),  # main agent answer
+    )
+    out = quiet_turn(agent, client, [{"role": "user", "content": "where is retry?"}], agent.CostTracker())
+    assert out == "It is in retry.py"
+    sub_tools = {t["name"] for t in client.requests[1]["tools"]}
+    assert sub_tools == {"read_file", "list_files"}
+    assert client.requests[1]["messages"] == [{"role": "user", "content": "find the retry logic"}]
+    report = tool_results(client.requests[3]["messages"][-1])["t1"]
+    assert report["content"] == "retry() is in retry.py"
+
+
+def test_11_file_tools_stay_in_workspace(tmp_path):
+    agent = load("11_sandbox")
+    agent.WORKSPACE = tmp_path.resolve()
+    (tmp_path / "a.txt").write_text("ok")
+    assert agent.read_file("a.txt") == "ok"
+    with pytest.raises(PermissionError):
+        agent.read_file("../outside.txt")
+    (tmp_path / "link").symlink_to("/etc")
+    with pytest.raises(PermissionError):
+        agent.list_files("link")
+
+
+def test_11_shell_has_no_secrets(tmp_path, monkeypatch):
+    agent = load("11_sandbox")
+    agent.WORKSPACE = tmp_path.resolve()
+    monkeypatch.setenv("MY_API_KEY", "hunter2")
+    assert "hunter2" not in agent.bash("env")
+
+
+EVALS = STEPS / "12_evals"
+
+
+def load_evals():
+    spec = importlib.util.spec_from_file_location("evals", EVALS / "evals.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("task", sorted(p.name for p in (EVALS / "tasks").iterdir()))
+def test_12_checks_fail_before_the_fix(task):
+    evals = load_evals()
+    workspace = evals.prepare_workspace(EVALS / "tasks" / task)
+    assert evals.run_check(EVALS / "tasks" / task, workspace) is False
+
+
+def test_12_eval_passes_when_agent_fixes_task():
+    evals = load_evals()
+    agent = evals.load_agent()
+    fix = {"path": "pages.py", "old_text": "return items // per_page", "new_text": "return -(-items // per_page)"}
+    client = FakeClient(
+        reply(tool_use("t1", "edit_file", fix), stop="tool_use"),
+        reply(text("Fixed the rounding.")),
+    )
+    result = evals.run_task(agent, client, EVALS / "tasks" / "fix_off_by_one")
+    assert result["passed"] is True, result
+    assert result["dollars"] > 0
